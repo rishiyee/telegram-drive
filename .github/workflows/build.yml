@@ -55,11 +55,11 @@ jobs:
         timeout-minutes: 4
         run: |
           python tests/mount_check.py source
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Remove-Item -Recurse -Force "$env:TEMP\telegram-drive-demo"
       - name: Check a real drive, from the installed app
+        if: success() || failure()
         timeout-minutes: 5
         run: |
+          Remove-Item -Recurse -Force "$env:TEMP\telegram-drive-demo" -ErrorAction Ignore
           $p = Start-Process dist/TelegramDriveSetup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
           if ($p.ExitCode) { throw "installer exit $($p.ExitCode)" }
           $dir = "$env:LOCALAPPDATA\Programs\TelegramDrive"

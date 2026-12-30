@@ -2,6 +2,9 @@
 
 python tests/mount_check.py source        mount the demo from source, check, unmount, remount
 python tests/mount_check.py attached T    check a demo drive the packaged app has mounted
+
+Files are always used from a separate process, as Explorer does. Within one process, calls
+such as os.utime hold the GIL that the mount needs to answer them, and both would hang.
 """
 import faulthandler
 import hashlib
@@ -63,16 +66,18 @@ def exercise(root):
         """], check=True, timeout=60)
     print("ok: PowerShell copy, move, delete, hash", flush=True)
     wait("uploads finish", lambda: not any(STAGING.iterdir()))
-    return big
+    return hashlib.sha256(big).hexdigest()
 
 
-def verify(root, big):
+def verify(root, digest):
     assert sorted(os.listdir(root)) == ["Renamed", "copy.bin"]
     assert sorted(os.listdir(root / "Renamed")) == ["Nested", "big.bin", "note.txt"]
     assert (root / "Renamed" / "note.txt").read_text() == "new version"
     assert (root / "Renamed" / "Nested" / "win.ini").read_bytes() == \
         Path(r"C:\Windows\win.ini").read_bytes()
-    assert (root / "copy.bin").read_bytes() == (root / "Renamed" / "big.bin").read_bytes() == big
+    for path in (root / "copy.bin", root / "Renamed" / "big.bin"):
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    print("ok: contents verified", flush=True)
 
 
 class Mounted:
@@ -82,7 +87,7 @@ class Mounted:
         self.thread = threading.Thread(target=self.session.serve, args=(letter,), daemon=True)
         self.thread.start()
         wait(f"{letter}: mounted", lambda: os.path.exists(f"{letter}:\\"))
-        return Path(f"{letter}:\\")
+        return letter
 
     def __exit__(self, *_):
         assert self.session.unmount(self.thread), "did not unmount"
@@ -91,15 +96,22 @@ class Mounted:
 
 
 if __name__ == "__main__":
-    faulthandler.dump_traceback_later(150, exit=True)
+    faulthandler.dump_traceback_later(90 if sys.argv[1] == "attached" else 200, exit=True)
     if sys.argv[1] == "attached":
         drive = Path(f"{sys.argv[2]}:\\")
         wait("app mounted its drive", lambda: os.path.exists(drive))
-        verify(drive, exercise(drive))
+        if len(sys.argv) == 4:
+            verify(drive, sys.argv[3])
+        else:
+            digest = exercise(drive)
+            verify(drive, digest)
+            (STAGING.parent / "digest").write_text(digest)
     else:
-        with Mounted() as drive:
-            content = exercise(drive)
-        with Mounted() as drive:
-            verify(drive, content)
+        def child(*args):
+            subprocess.run([sys.executable, __file__, "attached", *args], check=True, timeout=100)
+        with Mounted() as letter:
+            child(letter)
+        with Mounted() as letter:
+            child(letter, (STAGING.parent / "digest").read_text())
     print("ALL OK", flush=True)
     os._exit(0)
