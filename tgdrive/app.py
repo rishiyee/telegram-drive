@@ -164,14 +164,18 @@ class App(tk.Tk):
         self.footer("Sign in", submit)
 
     def finish_login(self):
-        self.page("Almost done", f'The app will create a private channel named '
-                  f'"{service.CHANNEL}" in your account to hold your files.')
-        self.footer("Create channel", lambda: self.telegram(
-            "Setting up...", self.attempt.finish, lambda _: self.show_drive()))
+        self.page("Almost done", f'Your files are kept in a private channel named '
+                  f'"{service.CHANNEL}". If your account already has one, the app '
+                  "reconnects to it. Otherwise it creates one.")
+        self.footer("Finish", lambda: self.telegram(
+            "Looking for your storage channel...", self.attempt.finish,
+            lambda existed: self.show_drive(
+                "Reconnected to your existing storage. " if existed
+                else "Created your storage channel. ")))
 
     # ---- drive -----------------------------------------------------------
-    def show_drive(self):
-        self.page("Telegram Drive", "Your files appear in Explorer under this drive letter. "
+    def show_drive(self, note=""):
+        self.page("Telegram Drive", note + "Your files appear in Explorer under this drive letter. "
                   "New files are saved here first, then uploaded.")
         ttk.Label(self, text="Drive letter").pack(anchor="w", pady=(6, 1), **PAD)
         letters = service.free_letters()

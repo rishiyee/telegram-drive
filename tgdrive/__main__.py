@@ -16,7 +16,8 @@ async def login():
     if not await attempt.send_code(input("Phone, with country code: ")):
         if not await attempt.enter_code(input("Code Telegram sent you: ")):
             await attempt.enter_password(getpass.getpass("Two-step password (hidden): "))
-    await attempt.finish()
+    existed = await attempt.finish()
+    print("Reconnected to your existing storage." if existed else "Created your storage channel.")
     print("Signed in. Now run: python -m tgdrive mount")
 
 

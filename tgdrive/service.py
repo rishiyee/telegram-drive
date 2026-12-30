@@ -12,6 +12,7 @@ from .store import Store
 
 HOME = Path.home() / ".telegram-drive"
 CHANNEL = "Telegram Drive Storage"
+ABOUT = "Files for Telegram Drive."  # also recognises a renamed channel
 
 
 class SetupError(Exception):
@@ -35,6 +36,29 @@ def save_settings(**changes):
 
 def is_set_up():
     return "channel_id" in config()
+
+
+async def find_storage(client, saved_id=None):
+    """This account's storage channel and its message count, or (None, 0).
+
+    Channels belong to the account, not to the API ID or this PC, so this finds the
+    files again after a reinstall. If there are several, the fullest one wins.
+    """
+    from telethon.tl.functions.channels import GetFullChannelRequest
+    found = []
+    async for dialog in client.iter_dialogs():
+        c = dialog.entity
+        if not (getattr(c, "broadcast", False) and getattr(c, "creator", False)):
+            continue
+        if c.title != CHANNEL and c.id != saved_id:
+            full = await client(GetFullChannelRequest(c))
+            if not (full.full_chat.about or "").startswith(ABOUT):
+                continue
+        found.append((c, (await client.get_messages(c, limit=0)).total))
+    for c, count in found:
+        if c.id == saved_id:
+            return c, count
+    return max(found, key=lambda f: f[1], default=(None, 0))
 
 
 class Login:
@@ -68,17 +92,19 @@ class Login:
         await self.client.sign_in(password=password)
 
     async def finish(self):
-        """Create the storage channel once and remember it."""
+        """Find or create the storage channel; True if it already existed."""
         from telethon.tl.functions.channels import CreateChannelRequest
         cfg = config()
-        if "channel_id" not in cfg:
+        channel, _ = await find_storage(self.client, cfg.get("channel_id"))
+        existed = channel is not None
+        if not existed:
             made = await self.client(CreateChannelRequest(
-                CHANNEL, "Files for Telegram Drive. Do not edit the messages here.",
-                broadcast=True))
-            cfg["channel_id"] = made.chats[0].id
-        cfg.update(api_id=self.api_id, api_hash=self.api_hash)
+                CHANNEL, f"{ABOUT} Do not edit the messages here.", broadcast=True))
+            channel = made.chats[0]
+        cfg.update(api_id=self.api_id, api_hash=self.api_hash, channel_id=channel.id)
         (HOME / "config.json").write_text(json.dumps(cfg))
         await self.client.disconnect()
+        return existed
 
 
 def load_fuse():

@@ -2,12 +2,14 @@
 import asyncio
 import itertools
 import json
+import logging
 import shutil
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 CHUNK = 512 * 1024
+log = logging.getLogger("tgdrive")
 
 
 @dataclass
@@ -77,6 +79,16 @@ class LocalBackend:
         pass
 
 
+async def keep_forever(client, channel):
+    """Turn off Telegram's auto-delete timer, which would erase stored files."""
+    from telethon.tl.functions.channels import GetFullChannelRequest
+    from telethon.tl.functions.messages import SetHistoryTTLRequest
+    full = await client(GetFullChannelRequest(channel))
+    if full.full_chat.ttl_period:
+        await client(SetHistoryTTLRequest(channel, 0))
+        log.warning("Turned off auto-delete in the storage channel")
+
+
 class TelegramBackend:
     """Runs Telethon on its own thread and exposes blocking calls."""
 
@@ -93,7 +105,9 @@ class TelegramBackend:
             if not await client.is_user_authorized():
                 await client.disconnect()
                 raise PermissionError("Telegram signed this PC out. Sign in again.")
-            return client, await client.get_input_entity(PeerChannel(channel_id))
+            channel = await client.get_input_entity(PeerChannel(channel_id))
+            await keep_forever(client, channel)
+            return client, channel
 
         try:
             self._client, self._chan = self._run(start())

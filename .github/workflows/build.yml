@@ -1,0 +1,112 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - run: python -m pytest -q
+        timeout-minutes: 3
+      - name: Build the app
+        run: ./build.ps1
+      - name: Build the installer
+        run: |
+          $version = python -c "import tgdrive; print(tgdrive.__version__)"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match version $version"
+          }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Qp "/DAppVersion=$version" installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash dist/TelegramDriveSetup.exe).Hash.ToLower()
+          "$hash  TelegramDriveSetup.exe" | Out-File dist/SHA256SUMS.txt -Encoding ascii
+      - name: Install WinFsp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v2.2 --repo winfsp/winfsp --pattern 'winfsp-2.2.26323.msi' --dir $env:RUNNER_TEMP
+          $msi = "$env:RUNNER_TEMP\winfsp-2.2.26323.msi"
+          $sig = Get-AuthenticodeSignature $msi
+          "$($sig.Status) $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw 'WinFsp signature is not valid' }
+          $p = Start-Process msiexec -ArgumentList '/i', $msi, '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -notin 0, 3010) { throw "msiexec exit $($p.ExitCode)" }
+      - name: Check a real drive, from source
+        timeout-minutes: 4
+        run: |
+          python tests/mount_check.py source
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item -Recurse -Force "$env:TEMP\telegram-drive-demo"
+      - name: Check a real drive, from the installed app
+        timeout-minutes: 5
+        run: |
+          $p = Start-Process dist/TelegramDriveSetup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
+          if ($p.ExitCode) { throw "installer exit $($p.ExitCode)" }
+          $dir = "$env:LOCALAPPDATA\Programs\TelegramDrive"
+          $letter = python -c "from tgdrive.service import free_letters; print(free_letters()[0])"
+          $app = Start-Process "$dir\TelegramDrive.exe" -ArgumentList '--demo', '--background' -PassThru
+          python tests/mount_check.py attached $letter
+          $code = $LASTEXITCODE
+          Get-Content "$env:USERPROFILE\.telegram-drive\app.log" -ErrorAction Ignore
+          Stop-Process $app -Force
+          if ($code) { exit $code }
+          $app.WaitForExit()
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
+          if ($u.ExitCode) { throw "uninstaller exit $($u.ExitCode)" }
+          Start-Sleep 3
+          if (Test-Path "$dir\TelegramDrive.exe") { throw 'uninstall left the app behind' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: |
+            dist/TelegramDriveSetup.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/TelegramDriveSetup.exe
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" dist/TelegramDriveSetup.exe dist/SHA256SUMS.txt \
+            --verify-tag --title "Telegram Drive $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
