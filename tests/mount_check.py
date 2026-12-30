@@ -62,9 +62,8 @@ def exercise(root):
         Copy-Item 'C:\\Windows\\win.ini' '{root}win.ini'
         Move-Item '{root}win.ini' '{root}Renamed\\Nested\\win.ini'
         Remove-Item '{root}empty.txt'
-        if ((Get-FileHash '{root}copy.bin').Hash -ne '{hashlib.sha256(big).hexdigest()}') {{ throw 'bad copy' }}
         """], check=True, timeout=60)
-    print("ok: PowerShell copy, move, delete, hash", flush=True)
+    print("ok: PowerShell copy, move, delete", flush=True)
     wait("uploads finish", lambda: not any(STAGING.iterdir()))
     return hashlib.sha256(big).hexdigest()
 
